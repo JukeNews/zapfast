@@ -69,6 +69,8 @@ def problems(files):
                 if source and source not in CRATES_IO and not (source.startswith("git+") and allowed_git_source(source[4:])):
                     found.append((path, f"{package['name']} comes from {source}"))
             continue
+        if path.endswith((".cargo/config.toml", ".cargo/config")) and "paths" in data:
+            found.append((path, "local paths overrides are not allowed"))
         for table, url in git_urls(data):
             if not allowed_git_source(url):
                 found.append((path, f"{table} points at {url}"))

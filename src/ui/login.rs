@@ -265,7 +265,7 @@ fn pair_code_view(app: &mut App, ui: &mut egui::Ui, code: &str, phone: Option<&s
         theme::text(ui, for_phone, theme::regular(13.0), palette.secondary);
     }
     ui.add_space(8.0);
-    let shown = if code.len() == 8 && !code.contains('-') {
+    let shown = if code.len() == 8 && code.is_ascii() && !code.contains('-') {
         format!("{}-{}", &code[..4], &code[4..])
     } else {
         code.to_owned()

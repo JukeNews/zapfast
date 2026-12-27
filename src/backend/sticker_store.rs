@@ -38,7 +38,14 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 
 fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
-    std::fs::write(dir.join(MANIFEST), json).map_err(|error| error.to_string())
+    // A failed write must leave the previous pack description readable.
+    use std::io::Write as _;
+    let mut next = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+    next.write_all(&json).map_err(|error| error.to_string())?;
+    next.as_file().sync_all().map_err(|error| error.to_string())?;
+    next.persist(dir.join(MANIFEST))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// Lowercase hex SHA-256 of a sticker's bytes, its identity everywhere.
