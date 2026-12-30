@@ -4,6 +4,9 @@ on:
     branches: [review/video-volume-proof-20261230]
 permissions:
   contents: read
+concurrency:
+  group: pr1480-isolated-proof
+  cancel-in-progress: true
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -17,14 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f1e3329a6cea3901553dbd18cd9c54aa7a09dae8
+          ref: a18f9b66b888029dfe20987ad201d1dcf5f03083
           fetch-depth: 2
           persist-credentials: false
       - name: Verify exact feature checkout
         run: |
-          test "$(git rev-parse HEAD)" = 'f1e3329a6cea3901553dbd18cd9c54aa7a09dae8'
+          test "$(git rev-parse HEAD)" = 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
           test "$(git rev-parse HEAD^)" = '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
-          test "$(git rev-parse 'HEAD^{tree}')" = '58dc487d403f3d402ff6d87d48b0d1956abbbe50'
+          test "$(git rev-parse 'HEAD^{tree}')" = '40bff30a009a64d4b405f7bd6d760704b99016e8'
           git diff --check HEAD^ HEAD
           python3 .github/scripts/check-dependency-sources.py
           python3 .github/scripts/check-review-evidence.py
@@ -50,7 +53,7 @@ jobs:
           output="$RUNNER_TEMP/pr1480-captures"
           for label in after before; do
             if [[ "$label" == after ]]; then
-              git switch --detach 'f1e3329a6cea3901553dbd18cd9c54aa7a09dae8'
+              git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
             else
               git switch --detach '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
             fi
@@ -99,7 +102,7 @@ jobs:
             git restore -- src/ui/conversation.rs src/demo.rs
             git diff --quiet
           done
-          git switch --detach 'f1e3329a6cea3901553dbd18cd9c54aa7a09dae8'
+          git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
           git diff --quiet
           (cd "$output"; sha256sum *.png > SHA256SUMS)
       - name: Upload synthetic before and after captures

@@ -13415,6 +13415,11 @@ pub(crate) fn video_controls(
             .map(|p| ((track_line.bottom() - p.y) / track_line.height()).clamp(0.0, 1.0));
         let adjust =
             vol_response.clicked() || vol_response.dragged() || vol_response.drag_stopped();
+        // A release outside the picture also ends egui's implicit focus.
+        // Keep the manipulated slider ready for subsequent keyboard input.
+        if adjust && pointed_vol.is_some() {
+            vol_response.request_focus();
+        }
         let displayed_vol = match pointed_vol {
             Some(level) if adjust => level,
             _ => volume_level,
@@ -14722,6 +14727,7 @@ mod tests {
     #[test]
     fn video_volume_drag_finishes_outside_a_playing_video() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         crate::theme::install(&ctx);
         let mut player = crate::video::Player::new(crate::backend::Waker::default());
         let status = crate::video::Status {
@@ -14738,6 +14744,7 @@ mod tests {
         let middle = pos2(374.0, 218.0);
         let outside = pos2(460.0, 330.0);
         let clock = std::cell::Cell::new(0.0);
+        let slider = std::cell::Cell::new(None);
         let frame = |events: Vec<egui::Event>, player: &mut crate::video::Player| {
             clock.set(clock.get() + 0.05);
             let mut actions = Vec::new();
@@ -14752,6 +14759,7 @@ mod tests {
                     // Exercise the same outer visibility guard as a video
                     // in the transcript, not just the slider's own drawing.
                     if video_controls_visible(ui, "fixture", rect, status.state) {
+                        slider.set(Some(video_controls_id(ui, "fixture").with("volume-slider")));
                         video_controls(
                             ui,
                             &VideoControls {
@@ -14816,6 +14824,44 @@ mod tests {
         let updates = frame(vec![up], &mut player);
         assert_eq!(updates, [0.1]);
         assert!(!player.muted());
+
+        use egui::accesskit::{Action as AccessibleAction, ActionData, ActionRequest, TreeId};
+        let slider = slider.get().unwrap();
+        let request = |action, data| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: slider.accesskit_id(),
+                data,
+            })
+        };
+        let updates = frame(
+            vec![request(
+                AccessibleAction::SetValue,
+                Some(ActionData::NumericValue(35.0)),
+            )],
+            &mut player,
+        );
+        assert_eq!(updates, [0.35]);
+        let updates = frame(
+            vec![request(AccessibleAction::Increment, None)],
+            &mut player,
+        );
+        assert_eq!(updates, [0.45]);
+        let updates = frame(
+            vec![request(AccessibleAction::Decrement, None)],
+            &mut player,
+        );
+        assert_eq!(updates, [0.35]);
+        let updates = frame(
+            vec![request(
+                AccessibleAction::SetValue,
+                Some(ActionData::NumericValue(f64::NAN)),
+            )],
+            &mut player,
+        );
+        assert!(updates.is_empty());
+        assert_eq!(player.volume(), 0.35);
     }
 
     /// Each reason the keyboard menu speaks for an unavailable card button
