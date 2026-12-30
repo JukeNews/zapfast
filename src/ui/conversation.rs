@@ -13507,7 +13507,7 @@ pub(crate) fn video_controls(
                 })
         });
         next_volume = accessible_volume.or(next_volume);
-        vol_response.on_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
+        vol_response.bidi_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
         if let Some(level) = next_volume {
             actions.push(Action::SetVideoVolume(level));
         }

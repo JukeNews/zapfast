@@ -1,4 +1,4 @@
-name: PR 1480 isolated full checks and native demo comparison
+name: PR 1480 exact R3 checks and diagnostic demo comparison
 on:
   push:
     branches: [review/video-volume-proof-20261230]
@@ -21,14 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a18f9b66b888029dfe20987ad201d1dcf5f03083
+          ref: 2e02f552f4d069c38b1f9b5a29eb12d42015143b
           fetch-depth: 2
           persist-credentials: false
       - name: Exact source and pinned formatter
         run: |
-          test "$(git rev-parse HEAD)" = 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
+          test "$(git rev-parse HEAD)" = '2e02f552f4d069c38b1f9b5a29eb12d42015143b'
           test "$(git rev-parse HEAD^)" = '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
-          test "$(git rev-parse 'HEAD^{tree}')" = '40bff30a009a64d4b405f7bd6d760704b99016e8'
+          test "$(git rev-parse 'HEAD^{tree}')" = '203b240ae56ef214f7bf7c66d43e57327bd631e2'
           git diff --check HEAD^ HEAD
           python3 .github/scripts/check-dependency-sources.py
           python3 .github/scripts/check-review-evidence.py
@@ -59,44 +59,58 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --all-features --no-deps
   capture:
-    name: macOS genuine demo captures
-    runs-on: macos-latest
+    name: Linux genuine demo captures with display diagnostics
+    runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      XDG_SESSION_TYPE: x11
+      RUST_BACKTRACE: full
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a18f9b66b888029dfe20987ad201d1dcf5f03083
+          ref: 2e02f552f4d069c38b1f9b5a29eb12d42015143b
           fetch-depth: 2
           persist-credentials: false
       - name: Exact candidate and pinned toolchain
         run: |
-          test "$(git rev-parse HEAD)" = 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
+          test "$(git rev-parse HEAD)" = '2e02f552f4d069c38b1f9b5a29eb12d42015143b'
           test "$(git rev-parse HEAD^)" = '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
-          test "$(git rev-parse 'HEAD^{tree}')" = '40bff30a009a64d4b405f7bd6d760704b99016e8'
+          test "$(git rev-parse 'HEAD^{tree}')" = '203b240ae56ef214f7bf7c66d43e57327bd631e2'
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt
           rustc +1.100.1 --version
           cargo +1.100.1 fmt --all --check
+      - name: GUI prerequisites and isolated software display
+        timeout-minutes: 20
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils dbus-x11
       - name: Native synthetic before-and-after captures (real paused demo)
         shell: bash
         run: |
           set -euo pipefail
           output="$RUNNER_TEMP/pr1480-captures"
           mkdir -p "$output"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/pr1480-xdg-runtime"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          unset WAYLAND_DISPLAY
           trap 'git restore -- src/ui/conversation.rs src/demo.rs || true' EXIT
           run_demo() {
             python3 - "$@" <<'PY'
           import subprocess,sys
           try:
-              raise SystemExit(subprocess.run(sys.argv[1:], timeout=75).returncode)
+              command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1600x1000x24 +extension GLX +extension RANDR +render -noreset", "sh", "-eu", "-c", 'glxinfo -B >&2; exec "$@"', "sh", *sys.argv[1:]]
+              raise SystemExit(subprocess.run(command, timeout=100).returncode)
           except subprocess.TimeoutExpired:
-              print("PR1480 native demo timed out after 75s",file=sys.stderr)
+              print("PR1480 native demo timed out after 100s",file=sys.stderr)
               raise SystemExit(124)
           PY
           }
           for label in after before; do
             if [[ "$label" == after ]]; then
-              git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
-              expected='40bff30a009a64d4b405f7bd6d760704b99016e8'
+              git switch --detach '2e02f552f4d069c38b1f9b5a29eb12d42015143b'
+              expected='203b240ae56ef214f7bf7c66d43e57327bd631e2'
             else
               git switch --detach '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
               expected='cb8c4a5f0208eac5820a3c217cd8a8abcd53b2c7'
@@ -130,7 +144,7 @@ jobs:
           p.write_text(s)
           PY
             test "$(git diff --name-only | sort | tr '\n' ' ')" = 'src/demo.rs src/ui/conversation.rs '
-            git diff --binary | shasum -a 256 >>"$output/SOURCE-IDENTITIES.txt"
+            git diff --binary | sha256sum >>"$output/SOURCE-IDENTITIES.txt"
             cargo build --locked --features demo 2>&1 | tee "$output/$label-build.log"
             for theme in dark light; do
               case "$theme" in
@@ -163,9 +177,9 @@ jobs:
             git restore -- src/ui/conversation.rs src/demo.rs
             git diff --quiet
           done
-          git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
+          git switch --detach '2e02f552f4d069c38b1f9b5a29eb12d42015143b'
           git diff --quiet
-          (cd "$output"; shasum -a 256 after-dark.png after-light.png before-dark.png before-light.png > SHA256SUMS)
+          (cd "$output"; sha256sum after-dark.png after-light.png before-dark.png before-light.png > SHA256SUMS)
       - name: Upload four real demo PNGs and proof
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
