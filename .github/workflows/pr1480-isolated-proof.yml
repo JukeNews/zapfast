@@ -1,4 +1,4 @@
-name: PR 1480 isolated validation and synthetic captures
+name: PR 1480 isolated full checks and native demo comparison
 on:
   push:
     branches: [review/video-volume-proof-20261230]
@@ -7,23 +7,24 @@ permissions:
 concurrency:
   group: pr1480-isolated-proof
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUST_BACKTRACE: '1'
 jobs:
-  validate:
+  quality:
+    name: Linux full tests, lint and docs
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: a18f9b66b888029dfe20987ad201d1dcf5f03083
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify exact feature checkout
+      - name: Exact source and pinned formatter
         run: |
           test "$(git rev-parse HEAD)" = 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
           test "$(git rev-parse HEAD^)" = '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
@@ -32,63 +33,123 @@ jobs:
           python3 .github/scripts/check-dependency-sources.py
           python3 .github/scripts/check-review-evidence.py
           python3 .github/scripts/test-policy-checks.py
-      - name: Use project-pinned Rust toolchain
-        run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          cargo +1.100.1 fmt --all --check
+      - name: GUI dependencies from upstream CI
+        id: deps
+        timeout-minutes: 20
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl
+      - name: Clippy default features
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy all features
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Full tests default features
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: cargo test --locked --all-targets
+      - name: Full tests all features
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: cargo test --locked --all-targets --all-features
+      - name: Rustdoc
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --all-features --no-deps
+  capture:
+    name: macOS genuine demo captures
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a18f9b66b888029dfe20987ad201d1dcf5f03083
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact candidate and pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
+          test "$(git rev-parse HEAD^)" = '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
+          test "$(git rev-parse 'HEAD^{tree}')" = '40bff30a009a64d4b405f7bd6d760704b99016e8'
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
           rustc +1.100.1 --version
           cargo +1.100.1 fmt --all --check
-      - name: GUI dependencies from upstream CI plus isolated display
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth libgl1-mesa-dri
-      - name: New regression through the actual UI and player
-        run: |
-          cargo test --locked --lib video_volume_drag_finishes_outside_a_playing_video
-          cargo test --locked --lib volume_slider_clamps_preserves_level_across_mute_and_restores_on_unmute
-      - name: Actual demo screenshots of exact base and candidate UI
+      - name: Native synthetic before-and-after captures (real paused demo)
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pr1480-captures"
           output="$RUNNER_TEMP/pr1480-captures"
+          mkdir -p "$output"
+          trap 'git restore -- src/ui/conversation.rs src/demo.rs || true' EXIT
+          run_demo() {
+            python3 - "$@" <<'PY'
+          import subprocess,sys
+          try:
+              raise SystemExit(subprocess.run(sys.argv[1:], timeout=75).returncode)
+          except subprocess.TimeoutExpired:
+              print("PR1480 native demo timed out after 75s",file=sys.stderr)
+              raise SystemExit(124)
+          PY
+          }
           for label in after before; do
             if [[ "$label" == after ]]; then
               git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
+              expected='40bff30a009a64d4b405f7bd6d760704b99016e8'
             else
               git switch --detach '9e5d1f8360114acc733e6a58ba3c091bcfaec470'
+              expected='cb8c4a5f0208eac5820a3c217cd8a8abcd53b2c7'
             fi
             git diff --quiet
-            # Observation-only local instrumentation: log the actual layout's
-            # speaker coordinates and select its real dark theme explicitly.
-            # Both versions receive identical instrumentation. No screenshots
-            # are drawn or recolored, no user data is loaded, no source is pushed.
-            python3 - <<'PY'
+            test "$(git rev-parse 'HEAD^{tree}')" = "$expected"
+            printf '%s head=%s tree=%s\n' "$label" "$(git rev-parse HEAD)" "$expected" >>"$output/SOURCE-IDENTITIES.txt"
+            # Observation-only checkout changes, never committed: report
+            # actual decoded video layout and real popup draw. Use the
+            # app's ordinary pause action and palette, equally on both
+            # versions, so the four-second demo clip stays on the first
+            # decoded frame throughout an 8-second native screenshot.
+            PR1480_SIDE="$label" python3 - <<'PY'
           from pathlib import Path
+          import os
           p = Path('src/ui/conversation.rs')
           s = p.read_text()
           marker = '    let sound = Rect::from_center_size(pos2(sound_x, bar.center().y), Vec2::splat(26.0));'
           assert s.count(marker) == 1
-          s = s.replace(marker, marker + '\n    #[cfg(feature = "demo")]\n    eprintln!("PR1480_SOUND={:.3},{:.3}", sound.center().x, sound.center().y);')
+          s = s.replace(marker, marker + '\n    #[cfg(feature = "demo")]\n    if status.frame.is_some() && status.state == crate::video::State::Paused {\n        eprintln!("PR1480_SOUND={:.3},{:.3}", sound.center().x, sound.center().y);\n    }')
+          if os.environ['PR1480_SIDE'] == 'after':
+              marker = '    ui.ctx().data_mut(|data| data.insert_temp(popup_id, open));\n    if open {'
+              assert s.count(marker) == 1
+              s=s.replace(marker, marker + '\n        #[cfg(feature = "demo")]\n        eprintln!("PR1480_VOLUME_POPUP=visible");')
           p.write_text(s)
           p = Path('src/demo.rs')
           s = p.read_text()
           marker = '            "light" => {\n                app.settings.theme = ThemeChoice::Light;\n            }'
           assert s.count(marker) == 1
-          p.write_text(s.replace(marker, marker + '\n            "proof-dark" => {\n                app.settings.theme = ThemeChoice::Dark;\n            }'))
+          s=s.replace(marker, marker + '\n            "proof-dark" => {\n                app.settings.theme = ThemeChoice::Dark;\n            }\n            "proof-pause" => {\n                app.actions.push(crate::model::Action::PlayVideo {\n                    message: "demo-video".into(),\n                    path: app.dirs.media_cache_dir().join("demo-video.mp4"),\n                });\n            }')
+          p.write_text(s)
           PY
-            cargo build --locked --features demo
+            test "$(git diff --name-only | sort | tr '\n' ' ')" = 'src/demo.rs src/ui/conversation.rs '
+            git diff --binary | shasum -a 256 >>"$output/SOURCE-IDENTITIES.txt"
+            cargo build --locked --features demo 2>&1 | tee "$output/$label-build.log"
             for theme in dark light; do
               case "$theme" in
-                dark) page=video-expanded,proof-dark ;;
-                light) page=video-expanded,light ;;
+                dark) page=video-expanded,proof-dark,proof-pause ;;
+                light) page=video-expanded,light,proof-pause ;;
               esac
               log="$output/$label-$theme-probe.log"
-              timeout 45s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/zapfast --demo --demo-page "$page" --demo-size 1280x800 --demo-shot-delay 1800 --demo-shot "$RUNNER_TEMP/probe.png" >"$log" 2>&1
+              run_demo target/debug/zapfast --demo --demo-page "$page" --demo-size 1280x800 --demo-shot-delay 8000 --demo-shot "$RUNNER_TEMP/probe-$label-$theme.png" 2>&1 | tee "$log"
               point=$(grep -E '^PR1480_SOUND=[0-9.]+,[0-9.]+$' "$log" | tail -n1 | cut -d= -f2)
               test -n "$point"
               echo "$label-$theme pointer=$point"
-              timeout 45s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/zapfast --demo --demo-page "$page" --demo-size 1280x800 --demo-hover "$point" --demo-shot-delay 1800 --demo-shot "$output/$label-$theme.png" >"$output/$label-$theme-capture.log" 2>&1
+              log="$output/$label-$theme-capture.log"
+              echo "PR1480_HOVER=$point" | tee "$log"
+              run_demo target/debug/zapfast --demo --demo-page "$page" --demo-size 1280x800 --demo-hover "$point" --demo-shot-delay 8000 --demo-shot "$output/$label-$theme.png" 2>&1 | tee -a "$log"
               test -s "$output/$label-$theme.png"
+              grep -Eq '^PR1480_SOUND=[0-9.]+,[0-9.]+$' "$log"
+              if [[ "$label" == after ]]; then
+                grep -q '^PR1480_VOLUME_POPUP=visible$' "$log"
+              fi
               python3 - "$output/$label-$theme.png" <<'PY'
           import struct,sys
           with open(sys.argv[1], "rb") as f:
@@ -104,18 +165,22 @@ jobs:
           done
           git switch --detach 'a18f9b66b888029dfe20987ad201d1dcf5f03083'
           git diff --quiet
-          (cd "$output"; sha256sum *.png > SHA256SUMS)
-      - name: Upload synthetic before and after captures
+          (cd "$output"; shasum -a 256 after-dark.png after-light.png before-dark.png before-light.png > SHA256SUMS)
+      - name: Upload four real demo PNGs and proof
+        if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: PR1480-genuine-demo-comparison
           path: ${{ runner.temp }}/pr1480-captures
           if-no-files-found: error
           retention-days: 3
-      - name: All-project tests and lint
-        run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-targets
-          cargo test --locked --all-targets --all-features
-          RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps
+      - name: Retain native diagnostic logs on all outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: PR1480-native-capture-diagnostics
+          path: |
+            ${{ runner.temp }}/pr1480-captures/*.log
+            ${{ runner.temp }}/pr1480-captures/SOURCE-IDENTITIES.txt
+          if-no-files-found: warn
+          retention-days: 3
