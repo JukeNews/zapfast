@@ -1416,19 +1416,41 @@ impl Content {
         }
     }
 
-    /// The first line of the text the archive search looks at that contains
-    /// `query`, trimmed, or `None` when no line has it. Case and accents do
-    /// not matter, as in the archive's search.
+    /// The best matching line of the text the archive search looks at for
+    /// `query`, trimmed, or `None` when no line has any term. Prefers a line
+    /// holding the full phrase, then a line holding every term, then the first
+    /// line holding any term (for matches split across lines or fields).
     pub fn text_matching(&self, query: &str) -> Option<String> {
-        let needle = crate::util::search_key(query.trim());
-        if needle.is_empty() {
+        let terms = crate::util::search_terms(query);
+        if terms.is_empty() {
             return None;
         }
-        self.searchable_fields()
+        let phrase = crate::util::search_key(query.trim());
+        let lines: Vec<(&str, String)> = self
+            .searchable_fields()
             .into_iter()
             .flat_map(str::lines)
-            .find(|line| crate::util::search_key(line).contains(&needle))
-            .map(|line| line.trim().to_owned())
+            .map(|line| (line, crate::util::search_key(line)))
+            .collect();
+        let found = (!phrase.is_empty())
+            .then(|| lines.iter().find(|(_, folded)| folded.contains(&phrase)))
+            .flatten()
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find(|(_, folded)| terms.iter().all(|term| folded.contains(term)))
+            })
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find(|(_, folded)| terms.iter().any(|term| folded.contains(term)))
+            });
+        found.map(|(line, _)| line.trim().to_owned())
+    }
+
+    /// All searchable fields joined by newlines, matching SQL `SEARCHED_TEXT`.
+    pub fn searchable_text(&self) -> String {
+        self.searchable_fields().join("\n")
     }
 
     /// The text fields the archive search matches (its `SEARCHED_TEXT`), so
@@ -1452,7 +1474,11 @@ impl Content {
                 .collect(),
             Self::Poll { question, .. } => vec![question],
             Self::Contact { display_name, .. } => vec![display_name],
-            Self::Location { name, .. } => name.as_deref().into_iter().collect(),
+            Self::Location { name, address, .. } => name
+                .as_deref()
+                .into_iter()
+                .chain(address.as_deref())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -4592,6 +4618,33 @@ mod storage_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_matching_handles_multi_word_cross_line_and_location_address() {
+        let body = Content::text("Primera línea\nFactura mensual de enero\nRevisión final");
+        assert_eq!(
+            body.text_matching("factura enero").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        assert_eq!(
+            body.text_matching("enero factura").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        assert_eq!(
+            body.text_matching("factura revision").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        let loc = Content::Location {
+            latitude: 19.43,
+            longitude: -99.13,
+            name: Some("Café".into()),
+            address: Some("Av. Reforma 222".into()),
+        };
+        assert_eq!(
+            loc.text_matching("reforma").as_deref(),
+            Some("Av. Reforma 222")
+        );
+    }
+
     /// Checks compatibility with older archived quotes that omitted a source chat.
     #[test]
     fn archived_quotes_without_a_source_chat_remain_readable() {

@@ -719,6 +719,26 @@ fn search_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+/// Whitespace-separated terms of a message search query, each folded with
+/// [`search_key`] and deduplicated while preserving order. A token that folds
+/// to nothing (such as a lone combining accent) is kept as typed so it matches
+/// nothing rather than every message.
+pub fn search_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for raw in query.split_whitespace() {
+        let folded = search_key(raw);
+        let term = if folded.is_empty() {
+            raw.to_owned()
+        } else {
+            folded
+        };
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
+}
+
 /// Duration such as "0:12".
 pub fn duration(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -799,8 +819,56 @@ pub fn phone(digits: &str) -> String {
 /// displayed number. Keeps the formatted title's `+` and word-prefix rules
 /// while caching the formatting, so a phone search does not parse every
 /// number every frame.
+/// Whether a phone number's raw `digits` match `needle`, ignoring spaces,
+/// hyphens, parentheses, dots, and `+` when `needle` contains only phone
+/// characters and at least one digit.
+pub fn phone_matches(digits: &str, needle: &str) -> bool {
+    if needle.is_empty() || digits.contains(needle) {
+        return true;
+    }
+    if !needle.chars().all(|c| {
+        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')' | '.')
+    }) {
+        return false;
+    }
+    let needle_digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    !needle_digits.is_empty() && digits.contains(&needle_digits)
+}
+
+/// Whether formatted `needle` carries punctuation beyond spaces, the sign a
+/// number was typed in its displayed form (`+52 55 1234-5678`) rather than as
+/// loose digits separated by spaces.
+fn phone_formatted(needle: &str) -> bool {
+    needle
+        .chars()
+        .any(|c| matches!(c, '+' | '-' | '(' | ')' | '.'))
+}
+
+/// Whether raw `digits` match `needle` for a named chat or contact: as typed
+/// (`55119888`), or as a formatted number spelling out the whole number. A
+/// formatted fragment belongs to unnamed number titles, which match their
+/// displayed format word by word.
+pub fn phone_number_matches(digits: &str, needle: &str) -> bool {
+    if digits.contains(needle) {
+        return true;
+    }
+    if !phone_formatted(needle) {
+        return false;
+    }
+    if !needle.chars().all(|c| {
+        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')' | '.')
+    }) {
+        return false;
+    }
+    let needle_digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    !needle_digits.is_empty() && needle_digits == digits
+}
+
 pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
+        return true;
+    }
+    if phone_formatted(needle) && phone_matches(digits, needle) {
         return true;
     }
     if !needle
@@ -1422,6 +1490,36 @@ mod tests {
         // marker (#396).
         let svg = std::str::from_utf8(MARK).expect("the icon is UTF-8");
         assert!(!svg.contains("<filter"), "packaging/icons/zapfast.svg");
+    }
+
+    #[test]
+    fn search_terms_split_fold_and_deduplicate() {
+        assert_eq!(
+            search_terms("  Factura   ENERO  factura "),
+            vec!["factura", "enero"]
+        );
+        assert_eq!(search_terms("mañana café 🔥"), vec!["manana", "cafe", "🔥"]);
+        assert_eq!(search_terms("\u{301}"), vec!["\u{301}"]);
+        assert!(search_terms("   ").is_empty());
+    }
+
+    #[test]
+    fn phone_matches_ignores_formatting_punctuation() {
+        let digits = "525512345678";
+        assert!(phone_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_matches(digits, "(55) 1234"));
+        assert!(phone_matches(digits, "5512-3456"));
+        assert!(phone_matches(digits, "5255"));
+        assert!(!phone_matches(digits, "55 9999"));
+        assert!(!phone_matches(digits, "ana 55"));
+        assert!(!phone_matches(digits, "---"));
+        assert!(phone_title_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_title_matches(digits, "5512-3456"));
+        assert!(!phone_title_matches(digits, "1 1 9"));
+        assert!(phone_number_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_number_matches(digits, "551234"));
+        assert!(!phone_number_matches(digits, "(55) 1234"));
+        assert!(!phone_number_matches(digits, "55 12"));
     }
 
     #[test]

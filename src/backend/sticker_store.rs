@@ -42,7 +42,9 @@ fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), String> {
     use std::io::Write as _;
     let mut next = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
     next.write_all(&json).map_err(|error| error.to_string())?;
-    next.as_file().sync_all().map_err(|error| error.to_string())?;
+    next.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
     next.persist(dir.join(MANIFEST))
         .map(|_| ())
         .map_err(|error| error.to_string())
