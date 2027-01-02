@@ -1127,9 +1127,12 @@ fn sticker_hash(sha256: Option<&[u8]>, enc_sha256: Option<&[u8]>) -> Option<Stri
 
 /// What a scan does with the commands queued behind it.
 struct BehindASearch {
-    /// The newest search typed while the scan ran, dropped when the queue
-    /// ends the worker.
+    /// The newest global search typed while the scan ran, dropped when the
+    /// queue ends the worker.
     pending: Option<String>,
+    /// The newest in-chat search typed while the scan ran, dropped when the
+    /// queue ends the worker.
+    pending_chat: Option<(ChatId, String, Option<i64>, Option<i64>)>,
     /// The other commands, in the order they arrived.
     run: Vec<Command>,
     /// A shutdown is waiting behind them.
@@ -1146,6 +1149,7 @@ struct BehindASearch {
 fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     let mut sorted = BehindASearch {
         pending: None,
+        pending_chat: None,
         run: Vec::new(),
         shutdown: false,
         removed: false,
@@ -1153,6 +1157,12 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     for command in queued {
         match command {
             Command::SearchMessages { query } => sorted.pending = Some(query),
+            Command::SearchChatMessages {
+                chat,
+                query,
+                from,
+                until,
+            } => sorted.pending_chat = Some((chat, query, from, until)),
             Command::Shutdown => {
                 sorted.shutdown = true;
                 break;
@@ -1166,6 +1176,7 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     }
     if sorted.shutdown || sorted.removed {
         sorted.pending = None;
+        sorted.pending_chat = None;
     }
     sorted
 }
@@ -1530,16 +1541,18 @@ pub async fn run(
             command = next_command(&mut early, &mut inbox) => {
                 match command {
                     Some(Command::Shutdown) | None => break,
-                    Some(Command::SearchMessages { query }) => {
-                        // Scanning the archive takes seconds, and everything
-                        // else the worker does waits behind it: keep only the
-                        // newest query the reader typed, so one scan replaces
-                        // the queue. Commands that are not searches run first,
-                        // in the order they arrived, and the inbox is read
-                        // again afterwards, since a retained command can wait
-                        // on the network while the reader types.
-                        let mut queued = vec![Command::SearchMessages { query }];
+                    Some(
+                        first @ (Command::SearchMessages { .. }
+                        | Command::SearchChatMessages { .. }),
+                    ) => {
+                        // Keep only the newest search typed while the worker
+                        // was busy, so rapid typing runs one scan instead of a
+                        // backlog. Commands that are not searches run first, in
+                        // the order they arrived, and the inbox is read again
+                        // afterwards.
+                        let mut queued = vec![first];
                         let mut pending = None;
+                        let mut pending_chat = None;
                         let mut removed = false;
                         loop {
                             queued.extend(early.drain(..));
@@ -1549,6 +1562,7 @@ pub async fn run(
                             }
                             let BehindASearch {
                                 pending: newest,
+                                pending_chat: newest_chat,
                                 run,
                                 shutdown,
                                 removed: gone,
@@ -1559,6 +1573,11 @@ pub async fn run(
                             // the window is waiting to join.
                             removed |= gone;
                             pending = if removed { None } else { newest.or(pending) };
+                            pending_chat = if removed {
+                                None
+                            } else {
+                                newest_chat.or(pending_chat)
+                            };
                             // A shutdown behind the search still runs the
                             // commands queued before it: quitting must not
                             // lose a draft.
@@ -1571,6 +1590,16 @@ pub async fn run(
                         }
                         if let Some(query) = pending {
                             worker.handle_command(Command::SearchMessages { query }).await;
+                        }
+                        if let Some((chat, query, from, until)) = pending_chat {
+                            worker
+                                .handle_command(Command::SearchChatMessages {
+                                    chat,
+                                    query,
+                                    from,
+                                    until,
+                                })
+                                .await;
                         }
                     }
                     Some(command) => worker.handle_command(command).await,
@@ -1872,6 +1901,10 @@ enum WithheldPage {
     Until(ChatId, String, super::PageKey),
     /// `Command::ListChatShared`, with its request.
     Media(ChatId, u64),
+    /// Latest global search while private content was withheld.
+    Search(String),
+    /// Latest in-chat search while private content was withheld.
+    ChatSearch(ChatId, String, Option<i64>, Option<i64>),
 }
 
 /// What a deletion did to this account's copy of a message, for the log.
@@ -4206,6 +4239,10 @@ impl Worker {
                 WithheldPage::Page(chat, before) => self.send_page(&chat, before),
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
+                WithheldPage::Search(query) => self.search_messages(query),
+                WithheldPage::ChatSearch(chat, query, from, until) => {
+                    self.search_chat_messages(chat, query, from, until);
+                }
             }
         }
     }
@@ -12697,6 +12734,13 @@ impl Worker {
         from: Option<i64>,
         until: Option<i64>,
     ) {
+        if !self.privacy_ready {
+            self.withheld_pages
+                .retain(|page| !matches!(page, WithheldPage::ChatSearch(..)));
+            self.withheld_pages
+                .push(WithheldPage::ChatSearch(chat, query, from, until));
+            return;
+        }
         match self.archive.search_chat_messages(
             &chat,
             &query,
@@ -12728,8 +12772,14 @@ impl Worker {
         }
     }
 
-    /// Loads archived messages needed to scroll to a quote.
+    /// Complete the current global search, including when the archive fails.
     fn search_messages(&mut self, query: String) {
+        if !self.privacy_ready {
+            self.withheld_pages
+                .retain(|page| !matches!(page, WithheldPage::Search(_)));
+            self.withheld_pages.push(WithheldPage::Search(query));
+            return;
+        }
         match self.archive.search_messages(&query, 50) {
             Ok(mut messages) => {
                 for message in &mut messages {
@@ -12737,10 +12787,16 @@ impl Worker {
                 }
                 self.emit(Event::SearchHits { query, messages });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::SearchHits {
+                    query,
+                    messages: Vec::new(),
+                });
+            }
         }
     }
 
@@ -14654,17 +14710,16 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
     let (Ok(source_path), Ok(target_path)) = (source.canonicalize(), target.canonicalize()) else {
         return false;
     };
-    if source_path == target_path {
-        return true;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target)) {
+        if source_path != target_path
+            && let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target))
+        {
             return a.dev() == b.dev() && a.ino() == b.ino();
         }
     }
-    false
+    source_path == target_path
 }
 
 /// Reserve each destination atomically, including when another save is racing
@@ -17267,6 +17322,78 @@ mod tests {
         ));
         worker.watch_link();
         assert!(events.try_recv().is_err(), "only one recovery is requested");
+    }
+
+    #[test]
+    fn searches_wait_for_privacy_recovery_and_replay_only_the_latest() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        worker.privacy_ready = false;
+        worker.privacy_confirmed = false;
+        worker.search_messages("old".into());
+        worker.search_messages("latest".into());
+        worker.search_chat_messages("fixture".into(), "old".into(), None, None);
+        worker.search_chat_messages("fixture".into(), "latest".into(), None, None);
+        assert!(events.try_recv().is_err());
+        worker.reveal_private_content();
+        let events: Vec<_> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::SearchHits { query, .. } if query == "latest"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ChatHits { query, .. } if query == "latest"))
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::SearchHits { query, .. } | Event::ChatHits { query, .. } if query == "old")));
+    }
+
+    #[test]
+    fn a_failed_global_search_finishes_the_pending_query() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        worker.search_messages("fixture".into());
+        let replies: Vec<_> = events.try_iter().collect();
+        assert!(replies.iter().any(|event| matches!(event, Event::Error(_))));
+        assert!(replies.iter().any(|event| matches!(event,
+            Event::SearchHits { query, messages } if query == "fixture" && messages.is_empty()
+        )));
+    }
+
+    #[test]
+    fn chat_searches_queued_behind_a_scan_coalesce_to_the_newest() {
+        let behind = behind_a_search(vec![
+            Command::SearchChatMessages {
+                chat: "1@s.whatsapp.net".into(),
+                query: "f".into(),
+                from: None,
+                until: None,
+            },
+            Command::SearchChatMessages {
+                chat: "1@s.whatsapp.net".into(),
+                query: "factura".into(),
+                from: Some(10),
+                until: Some(20),
+            },
+            Command::SaveDraft {
+                chat: "1@s.whatsapp.net".into(),
+                text: "keep".into(),
+            },
+        ]);
+        assert!(!behind.shutdown);
+        assert_eq!(
+            behind.pending_chat,
+            Some((
+                "1@s.whatsapp.net".into(),
+                "factura".into(),
+                Some(10),
+                Some(20)
+            ))
+        );
+        assert_eq!(behind.run.len(), 1);
     }
 
     /// A shutdown queued behind a search keeps the commands before it, which

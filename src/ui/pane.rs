@@ -752,7 +752,7 @@ fn hit_row(
 /// The part of `line` a one-line preview shows, and where `query` sits in
 /// it. A match deep in a long line keeps a little context before it behind
 /// an ellipsis, so it is not cut off at the end.
-fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
+pub(super) fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
     let Some(found) = find_ignoring_case(line, query) else {
         return (line.to_owned(), None);
     };
@@ -802,9 +802,18 @@ fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
         origin.resize(folded.len(), at);
     }
     // A match can begin or end inside a letter that folds to several, such as
-    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
-    let found = folded.find(needle)?;
-    let after = found + needle.len();
+    // the second s of a ß: "se" in "Straße", "weis" in "Weiß". When a
+    // multi-word query matched non-adjacent words, highlight the earliest
+    // matching term in this line.
+    let (found, matched_len) = if let Some(at) = folded.find(needle) {
+        (at, needle.len())
+    } else {
+        crate::util::search_terms(needle)
+            .into_iter()
+            .filter_map(|term| folded.find(&term).map(|at| (at, term.len())))
+            .min_by_key(|&(at, _)| at)?
+    };
+    let after = found + matched_len;
     let last = origin[after - 1];
     let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
     // Letters that fold to nothing, such as separate marks, belong to the
@@ -819,7 +828,7 @@ fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
 
 /// One line of preview with the match in bold, colour emoji, and
 /// right-to-left runs in reading order.
-fn paint_snippet(
+pub(super) fn paint_snippet(
     ui: &egui::Ui,
     pos: egui::Pos2,
     width: f32,
@@ -852,6 +861,13 @@ fn paint_snippet(
         }
     }
     let galley = bidi::layout_job(ui, job);
+    let response = ui.interact(
+        egui::Rect::from_min_size(pos, galley.size()),
+        ui.scope_id()
+            .with(("search-snippet", pos.x.to_bits(), pos.y.to_bits())),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     ui.painter().galley(pos, galley.clone(), palette.secondary);
     emoji::paint(ui, &galley, pos, &placements);
 }
@@ -859,6 +875,18 @@ fn paint_snippet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_highlights_multi_word_and_accented_matches() {
+        let line = "Factura mensual de enero lista para revisión";
+        let (text, found) = snippet(line, "enero revision");
+        let range = found.expect("highlights matching term");
+        assert_eq!(&text[range], "enero");
+
+        let (text2, found2) = snippet(line, "revisión");
+        let range2 = found2.expect("highlights accented word");
+        assert_eq!(&text2[range2], "revisión");
+    }
 
     #[test]
     fn months_step_across_the_year_boundary() {

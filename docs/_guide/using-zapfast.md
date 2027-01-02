@@ -898,7 +898,20 @@ messages stored on this computer; and finds contacts without an existing chat.
 Names match as they do in **New chat**: each word you type can start a word of
 the name, in order, so `will shak` finds William Shakespeare. Case and accents
 do not matter, in names or in messages: `angela` finds Ângela, `aydin` finds
-Aydın, and `voce` finds a message saying "Você". Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
+Aydın, and `voce` finds a message saying "Você". A message matches when it
+contains every word you type, in any order, even across lines. For example,
+`marco boleto` finds "Boleto de março".
+
+An exact chat name comes before a partial match or a match in the latest
+message. You can paste a full formatted phone number to find a saved contact.
+Message search includes the address of a shared location. Locked chats stay
+out of the main search results and do not count toward the result limit.
+
+ZapFast builds a local search index once for each account. Opening a large
+archive for the first time after the update can take longer. The index stays
+in the same encrypted archive as the messages.
+
+Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
 Click a message result to jump to it, or a contact to start a chat. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
 without leaving the composer (Command instead of Ctrl on macOS), and

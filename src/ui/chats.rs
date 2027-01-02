@@ -1521,13 +1521,23 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
             .iter()
             .any(|&index| app.me.as_deref() == Some(app.chats[index].id.as_str()));
     if chat_order.is_empty() && hits.is_empty() && contacts.is_empty() && !offer_self {
-        widgets::empty_state(
-            ui,
-            &palette,
-            Icon::Search,
-            &crate::i18n::gettext(locale, "No results"),
-            &crate::i18n::gettext(locale, "Try another name, number, or message text."),
-        );
+        if app.search_due.is_some() || app.search_pending {
+            widgets::empty_state(
+                ui,
+                &palette,
+                Icon::Search,
+                &crate::i18n::gettext(locale, "Searching…"),
+                "",
+            );
+        } else {
+            widgets::empty_state(
+                ui,
+                &palette,
+                Icon::Search,
+                &crate::i18n::gettext(locale, "No results"),
+                &crate::i18n::gettext(locale, "Try another name, number, or message text."),
+            );
+        }
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1700,15 +1710,21 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             who.paint(ui, pos2(x, line_y), palette.dim);
             x += who.size().x;
         }
-        let words = widgets::line(
+        let query = app.search.trim().to_owned();
+        let line = hit
+            .content
+            .text_matching(&query)
+            .unwrap_or_else(|| hit.summary_in(app.locale));
+        let preview = app.preview_line(&line, hit);
+        let (snippet, found) = super::pane::snippet(&preview, &query);
+        super::pane::paint_snippet(
             ui,
-            &app.preview_line(&hit.summary_in(app.locale), hit),
-            theme::regular(13.0),
-            palette.dim,
+            pos2(x, line_y),
             (right - x).max(0.0),
-            1,
+            &snippet,
+            found,
+            &palette,
         );
-        words.paint(ui, pos2(x, line_y), palette.dim);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
