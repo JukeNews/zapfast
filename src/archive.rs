@@ -364,11 +364,11 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
+    // Fold once per message instead of once per search.
+    ("messages", "search_text", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
     ("chats", "parent_group_jid", "TEXT"),
     ("chats", "is_parent_group", "INTEGER NOT NULL DEFAULT 0"),
-    // Pre-folded searchable text for fast message search and FTS5 indexing.
-    ("messages", "search_text", "TEXT"),
     (
         "chats",
         "is_default_sub_group",
@@ -528,7 +528,8 @@ CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, search_text)
     VALUES ('delete', old.rowid, COALESCE(old.search_text, ''));
 END;
-CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF search_text ON messages BEGIN
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF search_text ON messages
+WHEN old.search_text IS NOT new.search_text BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, search_text)
     VALUES ('delete', old.rowid, COALESCE(old.search_text, ''));
     INSERT INTO messages_fts(rowid, search_text)
@@ -777,6 +778,8 @@ impl Archive {
             connection.execute_batch(SEARCH_FTS_SCHEMA)?;
             return Ok(());
         }
+        // A failed backfill must leave neither a partial index nor its ready marker.
+        let batch = Batch::begin(connection)?;
         connection.execute_batch(&format!(
             "UPDATE messages SET search_text = {SEARCHED_TEXT}
              WHERE search_text IS NULL AND json_valid(content);"
@@ -787,7 +790,7 @@ impl Archive {
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
             params![SEARCH_FTS_META_KEY],
         )?;
-        Ok(())
+        batch.commit()
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -4806,8 +4809,6 @@ pub(crate) mod tests {
         assert_eq!(hits[0].id, "m3", "newest first");
     }
 
-    /// Checks that the archive's search ignores accents and case beyond
-    /// ASCII, on both sides, as the chat list's search does.
     #[test]
     fn search_supports_multi_word_emoji_edits_deletes_and_locked_exclusion() {
         let archive = Archive::in_memory().expect("opens");
@@ -4950,6 +4951,8 @@ pub(crate) mod tests {
         assert_eq!(hits[0].id, "old1");
     }
 
+    /// Checks that the archive's search ignores accents and case beyond
+    /// ASCII, on both sides, as the chat list's search does.
     #[test]
     fn search_ignores_accents_and_case() {
         let archive = Archive::in_memory().expect("opens");

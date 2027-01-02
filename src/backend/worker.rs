@@ -12757,7 +12757,7 @@ impl Worker {
         }
     }
 
-    /// Loads archived messages needed to scroll to a quote.
+    /// Complete the current global search, including when the archive fails.
     fn search_messages(&mut self, query: String) {
         match self.archive.search_messages(&query, 50) {
             Ok(mut messages) => {
@@ -12766,10 +12766,16 @@ impl Worker {
                 }
                 self.emit(Event::SearchHits { query, messages });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::SearchHits {
+                    query,
+                    messages: Vec::new(),
+                });
+            }
         }
     }
 
@@ -14686,10 +14692,10 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target)) {
-            if a.dev() == b.dev() && a.ino() == b.ino() {
-                return true;
-            }
+        if source_path != target_path
+            && let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target))
+        {
+            return a.dev() == b.dev() && a.ino() == b.ino();
         }
     }
     source_path == target_path
@@ -17297,8 +17303,20 @@ mod tests {
         assert!(events.try_recv().is_err(), "only one recovery is requested");
     }
 
-    /// A shutdown queued behind a search keeps the commands before it, which
-    /// is how an unsent draft survives quitting while the search was scanning.
+    #[test]
+    fn a_failed_global_search_finishes_the_pending_query() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        worker.search_messages("fixture".into());
+        let replies: Vec<_> = events.try_iter().collect();
+        assert!(replies.iter().any(|event| matches!(event, Event::Error(_))));
+        assert!(replies.iter().any(|event| matches!(event,
+            Event::SearchHits { query, messages } if query == "fixture" && messages.is_empty()
+        )));
+    }
+
     #[test]
     fn chat_searches_queued_behind_a_scan_coalesce_to_the_newest() {
         let behind = behind_a_search(vec![
@@ -17332,6 +17350,8 @@ mod tests {
         assert_eq!(behind.run.len(), 1);
     }
 
+    /// A shutdown queued behind a search keeps the commands before it, which
+    /// is how an unsent draft survives quitting while the search was scanning.
     #[test]
     fn a_shutdown_behind_a_search_keeps_the_commands_queued_before_it() {
         let behind = behind_a_search(vec![

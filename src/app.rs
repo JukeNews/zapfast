@@ -3956,8 +3956,7 @@ impl App {
         let needle = crate::util::search_key(self.search.trim());
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
-        let ranking =
-            !needle.is_empty() && !(self.locked_folder && !self.chat_lock_authenticated());
+        let ranking = !needle.is_empty() && (!self.locked_folder || self.chat_lock_authenticated());
         let mut chats: Vec<(usize, u8, &Chat)> = self
             .chats
             .iter()

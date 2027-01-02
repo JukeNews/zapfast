@@ -815,10 +815,6 @@ pub fn phone(digits: &str) -> String {
     formatted_phone(digits).to_string()
 }
 
-/// Whether a phone chat without a name matches `needle` (a search key) by its
-/// displayed number. Keeps the formatted title's `+` and word-prefix rules
-/// while caching the formatting, so a phone search does not parse every
-/// number every frame.
 /// Whether a phone number's raw `digits` match `needle`, ignoring spaces,
 /// hyphens, parentheses, dots, and `+` when `needle` contains only phone
 /// characters and at least one digit.
@@ -864,6 +860,10 @@ pub fn phone_number_matches(digits: &str, needle: &str) -> bool {
     !needle_digits.is_empty() && needle_digits == digits
 }
 
+/// Whether a phone chat without a name matches `needle` (a search key) by its
+/// displayed number. Keeps the formatted title's `+` and word-prefix rules
+/// while caching the formatting, so a phone search does not parse every
+/// number every frame.
 pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
         return true;
