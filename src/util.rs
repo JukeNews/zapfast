@@ -848,7 +848,7 @@ pub fn phone_number_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) {
         return true;
     }
-    if !phone_formatted(needle) {
+    if !phone_formatted(needle) && !needle.chars().any(char::is_whitespace) {
         return false;
     }
     if !needle.chars().all(|c| {
@@ -1517,6 +1517,8 @@ mod tests {
         assert!(phone_title_matches(digits, "5512-3456"));
         assert!(!phone_title_matches(digits, "1 1 9"));
         assert!(phone_number_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_number_matches(digits, "52 55 1234 5678"));
+        assert!(!phone_number_matches(digits, "55 1234"));
         assert!(phone_number_matches(digits, "551234"));
         assert!(!phone_number_matches(digits, "(55) 1234"));
         assert!(!phone_number_matches(digits, "55 12"));
